@@ -36,6 +36,9 @@ extern void BtlScript_Init(void);
 extern void BtlScript_Restart(void);
 extern void BtlScript_Free(void);
 static s32 sTagActors = 2;
+/* Story co-op prototype: 1 while player 2 is an extra ally in a Dragon History battle. */
+static s32 sTagStoryCoop;
+s32 TagBattle_StoryCoop(void){return sTagStoryCoop;}
 static s32 sTagFreeForAll,sTagWinningActor=-1;
 s32 TagBattle_FreeForAll(void){return sTagFreeForAll && TagBattle_Active();}
 s32 TagBattle_Allied(s32 a,s32 b){return sTagFreeForAll?a==b:TagBattle_Team(a)==TagBattle_Team(b);}
@@ -593,6 +596,9 @@ s32 TagBattle_ConfigureLocal(void) {
 }
 s32 TagBattle_Count(void) { return sTagActors; }
 BattleSide *TagBattle_ExtraSide(s32 actor) { return actor >= 2 && actor < sTagActors ? &sTagSides[actor - 2] : NULL; }
+/* Story co-op prototype settings. */
+#define STORY_COOP_ALLY_CHARA 22  /* character id of player 2's ally: 22 = Piccolo (read with the Show IDs mod) */
+#define STORY_COOP_ENEMY_TAKES 56 /* percent of damage the enemy takes: 56 = about x1.8 life, 50 = x2.0 */
 void TagBattle_Prepare(void) {
     const char *test = getenv("BT4_TAG_ACTOR_TEST");
     s32 i,n=test?atoi(test):2;
@@ -613,6 +619,35 @@ void TagBattle_Prepare(void) {
         if(i==2&&getenv("BT4_RENDER_TEST")&&getenv("BT4_TEST_OBSERVER_CHARA")){dst->members[0].chara=atoi(getenv("BT4_TEST_OBSERVER_CHARA"));dst->startForm.chara=dst->members[0].chara;}
     }
     if(getenv("BT4_RENDER_TEST")&&getenv("BT4_TAG_CAMERA_VIEW")){s32 a=atoi(getenv("BT4_TAG_CAMERA_VIEW"));sTagTestView=a>=0&&a<sTagActors?a:-1;}
+    /* Story co-op prototype: in a Dragon History battle (it has a script) player 2 joins team 0 as a third actor.
+     * Actors 0 and 1 stay the sides the story script talks to; the ally is actor 2, which no script command reaches. */
+    sTagStoryCoop=0;
+#ifdef BT4_TAG_TEAM_EXPANDED
+    memset(sTagCombat,0,sizeof(sTagCombat));
+#endif
+    if(sTagActors==2 && Battle_GetSetup()->script!=0 && !getenv("BT4_NO_STORY_COOP")){
+        extern void Port_TagBattleRenderSet(s32);
+        s32 ally=STORY_COOP_ALLY_CHARA;
+        if(getenv("BT4_STORY_COOP_CHARA"))ally=atoi(getenv("BT4_STORY_COOP_CHARA"));
+        if(ally<0||ally>511)ally=STORY_COOP_ALLY_CHARA;
+        sTagActors=3;
+        sTagTeams[0]=0;sTagTeams[1]=1;sTagTeams[2]=0;
+        sTagTargets[0]=1;sTagTargets[1]=0;sTagTargets[2]=1;
+        {   /* Same way the original extra actors are built: copy a real side, then change it. */
+            BattleSide *dst=&sTagSides[0];
+            *dst=Battle_GetSetup()->sides[0];
+            dst->memberCount=1;dst->lead=0;dst->pad=1;dst->control=BTL_CONTROL_PAD;
+            dst->members[0].chara=ally;
+            dst->startForm.chara=ally;
+            dst->objId=dst->modelSlot=-1;
+        }
+#ifdef BT4_TAG_TEAM_EXPANDED
+        sTagCombat[1]=100u|((u32)STORY_COOP_ENEMY_TAKES<<9);
+#endif
+        sTagStoryCoop=1;
+        Port_TagBattleRenderSet(1);
+        fprintf(stderr,"story coop: player 2 joins as ally chara=%d\n",ally);
+    }
     if(sTagActors>2)fprintf(stderr,"tag actors: loading %d independent actors\n",sTagActors);
 }
 void TagBattle_End(void) {
@@ -620,7 +655,7 @@ void TagBattle_End(void) {
     extern void TagFusion_End(void);TagFusion_End();
     sTagCpuFormsDisabled = 0;
 #endif
-    extern void Port_ActorAdxStopAll(void);Port_ActorAdxStopAll();extern void TagClash_Reset(void);TagClash_Reset();sTagFreeForAll=0;sTagWinningActor=-1;sTagActors=2;sTagLocal=0;sTagTestView=-1;memset(sTagSides,0,sizeof(sTagSides)); }
+    extern void Port_ActorAdxStopAll(void);Port_ActorAdxStopAll();extern void TagClash_Reset(void);TagClash_Reset();sTagFreeForAll=0;sTagWinningActor=-1;sTagActors=2;sTagStoryCoop=0;sTagLocal=0;sTagTestView=-1;memset(sTagSides,0,sizeof(sTagSides)); }
 
 /* Returns the battle's shared state. */
 BattleWork *Battle_GetWork(void) {

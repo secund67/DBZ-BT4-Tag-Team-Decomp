@@ -19,6 +19,7 @@ extern int TagBattle_Active(void);
 #include "sys/pad.h"
 #endif
 extern s32 TagBattle_Count(void);
+extern s32 TagBattle_StoryCoop(void); /* story co-op prototype: keep the story's own end-of-battle rules */
 extern s32 BtlCharApi_GetHp(s32 actor);
 
 /* ---- Skill-list text of the pause menu, 0x215420-0x216AC0 ----
@@ -1291,7 +1292,7 @@ s32 BtlSeq_CheckBattleEnd(void) {
             result->reason=BTL_REASON_KO;
             result->winner=last<0?BTL_RESULT_DRAW:TagBattle_Team(last)?BTL_RESULT_WIN_P2:BTL_RESULT_WIN_P1;
         }else{result->winner=0;result->reason=0;}
-    }else if(TagBattle_Active() && (result->winner&3)){
+    }else if(TagBattle_Active() && !TagBattle_StoryCoop() && (result->winner&3)){
         s32 a,alive[2]={0,0};
         for(a=0;a<TagBattle_Count();++a)if(BtlCharApi_GetHp(a)>0)alive[TagBattle_Team(a)]++;
         if(alive[0] && alive[1]){result->winner=0;result->reason=0;}
@@ -1325,7 +1326,7 @@ s32 BtlSeq_CheckBattleEnd(void) {
         }
         return 0;
     }
-    if(TagBattle_Active()){
+    if(TagBattle_Active() && !TagBattle_StoryCoop()){
         s32 actor,alive[2]={0,0};
         result->health[0]=result->health[1]=0;
         for(actor=0;actor<TagBattle_Count();++actor){s32 hp=BtlCharApi_GetHp(actor);
@@ -1548,7 +1549,7 @@ s32 BtlSeqFight_Update(BtlSeqWaitCtx *ctx) {
             Battle_GetWork()->flags &= ~BATTLE_FLAG_PAUSE_MENU;
         }
 #endif
-        if (Battle_GetMode() == 7 || TagBattle_Active()) {
+        if (Battle_GetMode() == 7 || (TagBattle_Active() && !TagBattle_StoryCoop())) {
             return 6;
         }
         return BattleResult_IsAborted() ? 6 : 4;
@@ -1630,7 +1631,7 @@ s32 BtlSeq_IsModeZero(void) {
 /* State 6 enter: mode 0 with a finished battle opens the result menu (step 0); otherwise starts the 1.2 s fade out (step 1). */
 s32 BtlSeqEnd_Enter(BtlSeqWaitCtx *ctx) {
     Battle_GetWork()->flags |= BATTLE_FLAG_DEMO;
-    if(TagBattle_Active() && !BattleResult_IsAborted()){
+    if(TagBattle_Active() && !TagBattle_StoryCoop() && !BattleResult_IsAborted()){
         extern void TagBattle_ResultBegin(void);
         TagBattle_ResultBegin();ctx->step=2;return 1;
     }
