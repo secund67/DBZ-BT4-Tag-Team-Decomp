@@ -638,6 +638,9 @@ void TagBattle_Prepare(void) {
             *dst=Battle_GetSetup()->sides[0];
             dst->memberCount=1;dst->lead=0;dst->pad=1;dst->control=BTL_CONTROL_PAD;
             dst->members[0].chara=ally;
+            /* Health is a percentage of the character's own maximum. The story script drives side 0's real
+             * health, so the copied value is not 100: set it, or the ally starts with 1 HP. */
+            dst->members[0].health=100.0f;
             dst->startForm.chara=ally;
             dst->objId=dst->modelSlot=-1;
         }
