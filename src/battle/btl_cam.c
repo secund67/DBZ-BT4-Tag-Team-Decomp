@@ -872,6 +872,43 @@ void BtlCam_PresentationSplitEnd(void) {
 extern int Port_NetView(void); /* port/src/gs/net.c: the local player's view (0 or 1), or -1 */
 
 #include "spectator_collision.inc"
+/* Story co-op prototype: one shared, pulled-back camera that keeps player 1, the ally and the enemy on screen.
+ * It reuses the spectator camera's framing maths (all fighters, zoom to fit) but is automatic: it reads no
+ * input, so player 1 keeps full control. Its angle follows the game's own camera. It stands aside for
+ * story cutscenes, grabs, power clashes and special-move cameras, which keep working as before. */
+extern s32 TagBattle_StoryCoop(void);
+PORT_HOST static SpecCamera sCoopCam;
+static s32 BtlCam_StoryCoopActive(void) {
+    extern s32 BtlSeq_IsFighting(void), ChrCam_IsCutActive(void *);
+    extern void *BtlChar_Get(s32 actor);
+    s32 i;
+    if(!TagBattle_StoryCoop() || getenv("BT4_NO_STORY_COOP_CAM"))return 0;
+    if(!BtlSeq_IsFighting() || DemoCam_IsActive())return 0;
+    for(i=0;i<TagBattle_Count();++i)if(ChrCam_IsCutActive(BtlChar_Get(i)))return 0;
+    return 1;
+}
+static s32 BtlCam_StoryCoopCamera(const Vec4 *nativeEye,const Vec4 *nativeRot,const f32 *targets,s32 count,
+                                  f32 tanY,f32 aspect,Vec4 *eye,Vec4 *rotation,f32 *zoom) {
+    SpecInput in={0};
+    const f32 dt=1.f/60;
+    f32 yaw=nativeRot->y,pitch=spec_clamp(nativeRot->x,-.6f,-.12f),delta;
+    s32 i,k;
+    if(!sCoopCam.live) {
+        sCoopCam=(SpecCamera){0};
+        sCoopCam.live=1;sCoopCam.mode=3;sCoopCam.target=0;
+        sCoopCam.yaw=yaw;sCoopCam.pitch=pitch;sCoopCam.distance=70;sCoopCam.zoom=100;
+        for(k=0;k<3;k++){f32 sum=0;for(i=0;i<count;i++)sum+=targets[i*4+k];sCoopCam.focus[k]=sum/count;}
+    }
+    /* Ease toward the game camera's angle so a sudden turn does not snap the view. */
+    delta=spec_angle(yaw-sCoopCam.yaw);
+    sCoopCam.yaw=spec_angle(sCoopCam.yaw+delta*(1-expf(-6*dt)));
+    sCoopCam.pitch+=(pitch-sCoopCam.pitch)*(1-expf(-6*dt));
+    if(!spec_step(&sCoopCam,3,0,100,100.f,dt,(const f32 *)nativeEye,(const f32 *)nativeRot,targets,count,in,tanY,aspect)) {
+        sCoopCam.live=0;return 0;
+    }
+    memcpy(eye,sCoopCam.eye,16);memcpy(rotation,sCoopCam.rotation,16);*zoom=sCoopCam.zoom/100;
+    return 1;
+}
 /* A separate local view, with camera settings and raw input in host memory. */
 static s32 BtlCam_PortFreeCamera(s32 selected) {
     extern int gPortResim,Port_Setting(const char *,int);
@@ -880,10 +917,11 @@ static s32 BtlCam_PortFreeCamera(s32 selected) {
     BtlCamView *native;
     Vec4 targets[10],eye,rotation,previous,nativeEye,nativeRotation;
     f32 zoom,tanY;
-    s32 count,i,idx,mode=PortSpectator_Mode();
+    s32 count,i,idx,mode=PortSpectator_Mode(),coop=0;
     if(gPortResim)return 0;
     PortSpectator_SetInputActive(gBtlCam!=NULL && !(Battle_GetWork()->flags&BATTLE_FLAG_PAUSE_MENU));
-    if(!mode){sPortFreeCamLive=0;return 0;}
+    if(!mode)coop=BtlCam_StoryCoopActive();
+    if(!mode && !coop){sPortFreeCamLive=0;sCoopCam.live=0;return 0;}
     if(!gBtlCam || !gBtlCam->cur)return 0;
     native=gBtlCam->cur;
     if(!selected) {
@@ -901,10 +939,13 @@ static s32 BtlCam_PortFreeCamera(s32 selected) {
     }
     previous=sPortFreeCamLive?sPortFreeCamPos:native->pos;
     tanY=224.f/gBtlCam->layouts[0].screenDist;
-    if(!PortSpectator_Camera((f32 *)&native->pos,(f32 *)&native->rot,(f32 *)targets,count,
+    if(coop) {
+        if(!BtlCam_StoryCoopCamera(&native->pos,&native->rot,(f32 *)targets,count,
+            tanY,Port_Setting("aspect_milli",1333)/1000.f,&eye,&rotation,&zoom))return 0;
+    } else if(!PortSpectator_Camera((f32 *)&native->pos,(f32 *)&native->rot,(f32 *)targets,count,
         tanY,Port_Setting("aspect_milli",1333)/1000.f,(f32 *)&eye,(f32 *)&rotation,&zoom))return 0;
     if(sPortFreeCamLive)SpecCamera_AvoidStage(&eye,&previous);
-    PortSpectator_ResolveEye((f32 *)&eye);
+    if(!coop)PortSpectator_ResolveEye((f32 *)&eye);
     sPortFreeCam.view=gBtlCam->layouts[0];sPortFreeCamPos=eye;sPortFreeCamRot=rotation;
     sPortFreeCam.view.screenDist*=zoom;View_BuildProjection(&sPortFreeCam.view);
     View_SetTransform(&sPortFreeCam.view.world2view,&sPortFreeCam.view.world2view2,&sPortFreeCamPos,&sPortFreeCamRot);
