@@ -15,6 +15,9 @@ static int sReset,sSeenReset,sCount=2,sInputActive,sLastZoom=100,sZoomHeld;
 static Uint64 sLastTick;
 static int sDiosViewer, sDiosFreeCamera, sDiosZoom;
 static int sDiosExportVideo;
+/* Story co-op: the battle asks for the overview camera (mode 3) without the player turning spectating on.
+ * Unlike real spectating it reads no input and never takes player 1's controls. */
+static int sStoryCoopCamera;
 static SDL_SpinLock sDiosHudLock;
 static Bt4DiosHud sDiosHud;
 void Port_DiosViewerBegin(const Bt4DiosHud *hud, int exportVideo) {
@@ -46,9 +49,18 @@ void Port_DiosViewerEnd(void) {
     PortSpectator_EndBattle();
 }
 void Port_DiosViewerToggleCamera(void) { sDiosFreeCamera=!sDiosFreeCamera;__atomic_add_fetch(&sReset,1,__ATOMIC_RELAXED); }
-int PortSpectator_Mode(void) {
-    if(sDiosViewer)return sDiosFreeCamera;
+static int PortSpectator_UserMode(void) {
     return (int)spec_clamp(Port_Setting("spectator_mode",Port_Setting("spectator_camera",0)?1:0),0,3);
+}
+int PortSpectator_Mode(void) {
+    int user;
+    if(sDiosViewer)return sDiosFreeCamera;
+    user=PortSpectator_UserMode();
+    return (!user && __atomic_load_n(&sStoryCoopCamera,__ATOMIC_RELAXED))?3:user;
+}
+void PortSpectator_SetStoryCoop(int on) {
+    on=on!=0;
+    if(__atomic_exchange_n(&sStoryCoopCamera,on,__ATOMIC_RELAXED)!=on){sCamera.live=0;sLastTick=0;}
 }
 void PortSpectator_SetMode(int mode) {
     mode=(int)spec_clamp(mode,0,3);Port_SettingSave("spectator_mode",mode);
@@ -63,9 +75,12 @@ void PortSpectator_SetSpeed(int speed) { Port_SettingSave("spectator_speed",(int
 int PortSpectator_Zoom(void) { return (int)spec_clamp(Port_Setting("spectator_zoom",100),100,300); }
 void PortSpectator_SetZoom(int zoom) { Port_SettingSave("spectator_zoom",(int)spec_clamp(zoom,100,300));Port_SettingsWrite(); }
 void PortSpectator_ResetCamera(void) { PortSpectator_SetZoom(100);__atomic_add_fetch(&sReset,1,__ATOMIC_RELAXED); }
-void PortSpectator_EndBattle(void) { sCamera.live=0;sLastTick=0;__atomic_store_n(&sInputActive,0,__ATOMIC_RELAXED); }
+void PortSpectator_EndBattle(void) { sCamera.live=0;sLastTick=0;__atomic_store_n(&sInputActive,0,__ATOMIC_RELAXED);__atomic_store_n(&sStoryCoopCamera,0,__ATOMIC_RELAXED); }
 void PortSpectator_SetInputActive(int active) { __atomic_store_n(&sInputActive,active!=0,__ATOMIC_RELAXED); }
-int PortSpectator_ConsumesInput(void) { return __atomic_load_n(&sInputActive,__ATOMIC_RELAXED) && PortSpectator_Mode()!=0; }
+int PortSpectator_ConsumesInput(void) {
+    /* The co-op overview camera is automatic: only real spectating takes the pad. */
+    return __atomic_load_n(&sInputActive,__ATOMIC_RELAXED) && (sDiosViewer?sDiosFreeCamera:PortSpectator_UserMode())!=0;
+}
 unsigned PortSpectator_FilterButtons(unsigned buttons) {
     return PortSpectator_ConsumesInput()?buttons&(sDiosViewer?0x21009u:0x0009u):buttons;
 }
@@ -79,7 +94,7 @@ int PortSpectator_Camera(const float *native_eye,const float *native_rot,const f
     __atomic_store_n(&sCount,count,__ATOMIC_RELAXED);
     generation=__atomic_load_n(&sReset,__ATOMIC_RELAXED);
     if(generation!=sSeenReset){sSeenReset=generation;sCamera.live=0;}
-    if(!gPortOverlayOpen && __atomic_load_n(&sInputActive,__ATOMIC_RELAXED))PortInput_Spectator((float *)&input);
+    if(!gPortOverlayOpen && __atomic_load_n(&sInputActive,__ATOMIC_RELAXED) && PortSpectator_ConsumesInput())PortInput_Spectator((float *)&input);
     if(getenv("BT4_RENDER_TEST") && getenv("BT4_FREE_CAMERA_AUDIT")){input.yaw=.5f;dt=1.f/60;}
     config_zoom=(float)(sDiosViewer?sDiosZoom:PortSpectator_Zoom());
     if(!sCamera.live || (int)config_zoom!=sLastZoom)sCamera.zoom=config_zoom;
