@@ -991,13 +991,15 @@ static void BtlCam_TagJointFrame(s32 actor){
 #endif
 /* Decides whether one full-screen view replaces the per-player views this frame; returns 1 if so. */
 #ifdef PORT
-/* Story co-op prototype: pull the game's own camera back, and re-centre it, until player 1, the ally and the
- * enemy are all on screen. The camera keeps the angle the game gave it, so nothing here can point it away
- * from the stage; it only slides the eye along its own axes. It reads no input, so player 1 keeps full
- * control. It stands aside for story scenes, grabs, power clashes and special-move cameras. */
+/* Story co-op prototype: one shared camera that stands behind the two allies (player 1 and the ally) and looks
+ * toward the enemy, far enough back to keep all three on screen. Placed with the same maths as the split-screen
+ * orbit camera (BtlCam_SplitSpectatorOrbit). It reads no input, so player 1 keeps full control. It stands aside
+ * for story scenes, grabs, power clashes and special-move cameras, which keep working as before. */
 extern s32 TagBattle_StoryCoop(void);
-#define COOP_CAM_MAX_BACK 60.0f
-PORT_HOST static f32 sCoopCamShift[3]; /* eye shift in camera axes: right, up, back */
+#define COOP_CAM_ELEVATION 0.25f   /* how high above the fighters the camera sits (radians) */
+#define COOP_CAM_MIN_DISTANCE 35.0f
+#define COOP_CAM_MAX_DISTANCE 150.0f
+PORT_HOST static f32 sCoopCamHeading, sCoopCamDistance, sCoopCamFocus[3];
 PORT_HOST static s32 sCoopCamLive;
 static s32 BtlCam_StoryCoopActive(void) {
     extern s32 BtlSeq_IsFighting(void), ChrCam_IsCutActive(void *);
@@ -1011,49 +1013,62 @@ static s32 BtlCam_StoryCoopActive(void) {
 static void BtlCam_StoryCoopFrame(void) {
     extern void BtlCharApi_GetBasePos(s32,Vec4 *);
     extern f32 BtlCharApi_GetHeight(s32),BtlCharApi_GetRadius(s32);
-    extern f32 sinf(f32),cosf(f32);
     extern int Port_AspectMilli(void);
-    Vec4 p[10],eye,resolved,focus;
-    f32 r[3],u[3],f[3],x[10],y[10],z[10],hh[10],rr[10];
-    f32 sy,cy,sp,cp,tv,th,minX=1e20f,maxX=-1e20f,minY=1e20f,maxY=-1e20f,want[3],back;
-    s32 count=TagBattle_Count(),i,k;
-    if(!BtlCam_StoryCoopActive() || !gBtlCam || !gBtlCam->cur || count<2 || count>10){sCoopCamLive=0;return;}
-    eye=gBtlCam->cur->pos;
-    sy=sinf(gBtlCam->cur->rot.y);cy=cosf(gBtlCam->cur->rot.y);
-    sp=sinf(gBtlCam->cur->rot.x);cp=cosf(gBtlCam->cur->rot.x);
-    r[0]=cy;r[1]=0;r[2]=-sy;u[0]=-sy*sp;u[1]=-cp;u[2]=-cy*sp;
-    f[0]=sy*cp;f[1]=-sp;f[2]=cy*cp;
-    tv=224.0f/gBtlCam->cur->view.screenDist;
-    th=tv*Port_AspectMilli()/1000.0f;
+    Vec4 p[10],focus,proposed,resolved;
+    f32 radius[10],allyMid[3],goal[3],right[3],up[3],forward[3];
+    f32 dx,dz,dy,heading,delta,tx,ty,required=COOP_CAM_MIN_DISTANCE,yaw;
+    s32 count=TagBattle_Count(),i,k,allies=0;
+    if(!BtlCam_StoryCoopActive() || !gBtlCam || !gBtlCam->cur || count<3 || count>10){sCoopCamLive=0;return;}
+    for(k=0;k<3;++k)allyMid[k]=0;
     for(i=0;i<count;++i){
         s32 obj=BattleSide_GetObjId(i);
-        BtlCharApi_GetBasePos(obj,&p[i]);hh[i]=BtlCharApi_GetHeight(obj);rr[i]=BtlCharApi_GetRadius(obj)+2;
-        p[i].y-=hh[i]*.5f;x[i]=y[i]=z[i]=0;
-        for(k=0;k<3;++k){f32 d=((f32 *)&p[i])[k]-((f32 *)&eye)[k];x[i]+=d*r[k];y[i]+=d*u[k];z[i]+=d*f[k];}
-        if(x[i]<minX)minX=x[i];if(x[i]>maxX)maxX=x[i];
-        if(y[i]<minY)minY=y[i];if(y[i]>maxY)maxY=y[i];
+        f32 height=BtlCharApi_GetHeight(obj);
+        BtlCharApi_GetBasePos(obj,&p[i]);
+        p[i].y-=height*.5f;radius[i]=fmaxf(fabsf(height)*.65f,fabsf(BtlCharApi_GetRadius(obj)))+2;
+        if(TagBattle_Team(i)==0){for(k=0;k<3;++k)allyMid[k]+=((f32 *)&p[i])[k];++allies;}
     }
-    /* Centre the group, then back off just far enough for everyone to fit. */
-    want[0]=(minX+maxX)*.5f;want[1]=(minY+maxY)*.5f;
-    for(back=0;back<=COOP_CAM_MAX_BACK;back+=1){
-        s32 fits=1;
-        for(i=0;i<count&&fits;++i){
-            f32 depth=z[i]+back;
-            if(depth<2 || fabsf(x[i]-want[0])+rr[i]>.8f*th*depth || fabsf(y[i]-want[1])+hh[i]*.55f>.8f*tv*depth)fits=0;
-        }
-        if(fits)break;
+    if(allies<1)return;
+    for(k=0;k<3;++k)allyMid[k]/=allies;
+    /* Enemy is actor 1. Aim at a point weighted toward the allies. */
+    for(k=0;k<3;++k)goal[k]=allyMid[k]*.65f+((f32 *)&p[1])[k]*.35f;
+    /* Heading: from the enemy toward the allies, so the camera stands behind them. */
+    dx=allyMid[0]-p[1].x;dz=allyMid[2]-p[1].z;
+    heading=(dx*dx+dz*dz>1.0f)?atan2f(dx,dz):sCoopCamHeading;
+    if(!sCoopCamLive){
+        sCoopCamHeading=heading;sCoopCamDistance=COOP_CAM_MIN_DISTANCE*1.5f;
+        for(k=0;k<3;++k)sCoopCamFocus[k]=goal[k];
+        sCoopCamLive=1;
     }
-    want[2]=back>COOP_CAM_MAX_BACK?COOP_CAM_MAX_BACK:back;
-    if(!sCoopCamLive){for(k=0;k<3;++k)sCoopCamShift[k]=0;sCoopCamLive=1;}
-    /* Ease toward the wanted shift; move out quickly and come back slowly, so nobody leaves the screen. */
-    for(k=0;k<3;++k){
-        f32 gain=(k==2&&want[2]<sCoopCamShift[2])?.04f:.2f;
-        sCoopCamShift[k]+=(want[k]-sCoopCamShift[k])*gain;
+    delta=spec_angle(heading-sCoopCamHeading); /* shortest way round */
+    sCoopCamHeading=spec_angle(sCoopCamHeading+delta*.08f);
+    for(k=0;k<3;++k)sCoopCamFocus[k]+=(goal[k]-sCoopCamFocus[k])*.2f;
+    focus.x=sCoopCamFocus[0];focus.y=sCoopCamFocus[1];focus.z=sCoopCamFocus[2];focus.w=1;
+    /* How far back everyone fits: the same test the spectator camera uses, for this exact view direction. */
+    yaw=sCoopCamHeading+3.14159265f;
+    spec_basis(yaw,-COOP_CAM_ELEVATION,right,up,forward);
+    ty=spec_clamp(224.0f/gBtlCam->layouts[0].screenDist,.1f,2);
+    tx=ty*spec_clamp(Port_AspectMilli()/1000.0f,.75f,4);
+    for(i=0;i<count;++i){
+        f32 d[3],depth,r=spec_clamp(radius[i],1,1000);
+        for(k=0;k<3;++k)d[k]=((f32 *)&p[i])[k]-sCoopCamFocus[k];
+        depth=spec_dot(d,forward);
+        required=fmaxf(required,fmaxf((fabsf(spec_dot(d,right))+r)/(tx*.75f)-depth,
+                                      (fabsf(spec_dot(d,up))+r)/(ty*.75f)-depth)+r);
     }
-    for(k=0;k<3;++k)((f32 *)&eye)[k]+=sCoopCamShift[0]*r[k]+sCoopCamShift[1]*u[k]-sCoopCamShift[2]*f[k];
-    focus=p[0];
-    BtlCam_TraceStage(&resolved,&eye,&focus,NULL,NULL);
-    gBtlCam->cur->pos=resolved;BtlCam_BuildView(gBtlCam->cur,1);
+    required=spec_clamp(required,COOP_CAM_MIN_DISTANCE,COOP_CAM_MAX_DISTANCE);
+    /* Move out at once so nobody leaves the screen; come back slowly. */
+    sCoopCamDistance=required>sCoopCamDistance?required:sCoopCamDistance+(required-sCoopCamDistance)*.03f;
+    proposed=focus;
+    proposed.x=focus.x+sCoopCamDistance*cosf(COOP_CAM_ELEVATION)*sinf(sCoopCamHeading);
+    proposed.y=focus.y-sCoopCamDistance*sinf(COOP_CAM_ELEVATION);
+    proposed.z=focus.z+sCoopCamDistance*cosf(COOP_CAM_ELEVATION)*cosf(sCoopCamHeading);
+    BtlCam_TraceStage(&resolved,&proposed,&focus,NULL,NULL);
+    dx=focus.x-resolved.x;dy=focus.y-resolved.y;dz=focus.z-resolved.z;
+    gBtlCam->cur->pos=resolved;
+    gBtlCam->cur->rot.x=atan2f(-dy,sqrtf(dx*dx+dz*dz));
+    gBtlCam->cur->rot.y=atan2f(dx,dz);
+    gBtlCam->cur->rot.z=0;
+    BtlCam_BuildView(gBtlCam->cur,1);
 }
 #endif
 
